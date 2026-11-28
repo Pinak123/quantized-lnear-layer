@@ -94,3 +94,29 @@ test-linear:
 
 run-linear: test-linear
 	./build/test_linear
+
+test-benchmark:
+	$(NVCC) -std=c++17 -O2 -Iinclude \
+	tests/benchmark_linear.cu \
+	src/linear.cu \
+	src/quantize.cu \
+	src/gemm.cu \
+	src/output.cu \
+	-o build/benchmark_linear
+
+run-benchmark: test-benchmark
+	./build/benchmark_linear
+
+
+test-benchmark-kernels:
+	$(NVCC) -std=c++17 -O2 -Iinclude \
+	tests/benchmark_kernels.cu \
+	src/linear.cu \
+	src/quantize.cu \
+	src/gemm.cu \
+	src/output.cu \
+	-o build/benchmark_kernels
+
+run-benchmark-kernels: test-benchmark-kernels
+	./build/benchmark_kernels
+

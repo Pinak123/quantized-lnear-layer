@@ -10,7 +10,7 @@ void int8_gemm_cuda_device(
     int M, int N, int K
 )
 {
-    dim3 blockDim(16, 16);
+    dim3 blockDim(32, 8);
     dim3 gridDim((N + TILE_SIZE - 1) / TILE_SIZE, (M + TILE_SIZE - 1) / TILE_SIZE);
 
     int8_gemm<<<gridDim, blockDim>>>(d_A, d_B, d_C, M, N, K);
