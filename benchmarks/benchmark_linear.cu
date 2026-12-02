@@ -8,9 +8,9 @@
 
 
 int main(){
-    int M = 32;
-    int K = 64;
-    int N = 32;
+    int M = 512;
+    int K = 512;
+    int N = 512;
     float* h_input = (float*)malloc(M * K * sizeof(float));
     float* h_weights = (float*)malloc(K * N * sizeof(float));
     float* h_bias = (float*)malloc(N * sizeof(float));
@@ -100,6 +100,11 @@ int main(){
     free(h_weights);
     free(h_bias);
     free(h_output);
+
+    cudaFree(d_input);
+    cudaFree(d_weights);
+    cudaFree(d_bias);
+    cudaFree(d_output);
     return 0;
 
 }

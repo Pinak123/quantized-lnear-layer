@@ -15,10 +15,11 @@ __global__ void quantize_kernel(const float* input, int8_t* output, float scale,
 }
 
 
-void quantize_cuda_device(const float* input, int8_t* output, float scale, int size) {
+cudaError_t quantize_cuda_device(const float* input, int8_t* output, float scale, int size) {
     int threadsPerBlock = 256;
     int blocksPerGrid = (size + threadsPerBlock - 1) / threadsPerBlock;
     quantize_kernel<<<blocksPerGrid, threadsPerBlock>>>(input, output, scale, size);
+    return cudaGetLastError();
 }
 
 void quantize_cuda(const float* input, int8_t* output, float scale, int size) {

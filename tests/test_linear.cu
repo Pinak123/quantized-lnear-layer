@@ -47,7 +47,7 @@ int main(){
 
     float input_scale = 6.0f / 127.0f;
     float weight_scale = 2.0f / 127.0f;
-    quantized_linear_cuda_device(
+    cudaError_t err = quantized_linear_cuda_device(
       d_input,
       d_weights,
       d_bias,
@@ -58,7 +58,15 @@ int main(){
       input_scale,
       weight_scale
     );  
-    
+    if (err != cudaSuccess) {
+        printf("Quantized linear operation failed: %s\n", cudaGetErrorString(err));
+        free(h_output);
+        cudaFree(d_input);
+        cudaFree(d_weights);
+        cudaFree(d_bias);
+        cudaFree(d_output);
+        return 1;
+    }
     // Copying the results back to the host
     cudaMemcpy(h_output , d_output , M*N*sizeof(float) , cudaMemcpyDeviceToHost);
     printf("Quantized Linear Output:\n");

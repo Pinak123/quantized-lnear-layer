@@ -19,7 +19,7 @@ __global__ void int8_gemm(
         C[row * N + col] = sum;
     }
 }
-
+///home/pinak/Documents/cuda_/pr/quantization/build
 
 int main(){
     int M = 1024;

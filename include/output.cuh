@@ -13,7 +13,7 @@ __global__ void output_kernel(
     int N
 );
 
-void output_cuda_device(
+cudaError_t output_cuda_device(
     const int32_t* d_accum,
     const float* d_bias,
     float* d_output,

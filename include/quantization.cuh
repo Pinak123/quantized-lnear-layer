@@ -12,7 +12,7 @@ void quantize_cuda(
 );
 
 // GPU-facing function
-void quantize_cuda_device(
+cudaError_t quantize_cuda_device(
     const float* d_input,
     int8_t* d_output,
     float scale,
@@ -28,7 +28,7 @@ void dequantize_cuda(
 );
 
 // GPU-facing function
-void dequantize_cuda_device(
+cudaError_t dequantize_cuda_device(
     const int8_t* d_input,
     float* d_output,
     float scale,

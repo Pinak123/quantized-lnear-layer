@@ -15,7 +15,7 @@ __global__ void int8_gemm(
 );
 
 // CPU-facing
-void int8_gemm_cuda(
+cudaError_t int8_gemm_cuda(
     const int8_t* A,
     const int8_t* B,
     int32_t* C,
@@ -25,7 +25,7 @@ void int8_gemm_cuda(
 );
 
 // GPU-facing
-void int8_gemm_cuda_device(
+cudaError_t int8_gemm_cuda_device(
     const int8_t* d_A,
     const int8_t* d_B,
     int32_t* d_C,

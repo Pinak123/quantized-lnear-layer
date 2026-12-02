@@ -5,56 +5,101 @@
 #include "../include/gemm.cuh"  
 
 //Implementation of gpu facing function
-void int8_gemm_cuda_device(
-    const int8_t* d_A, const int8_t* d_B, int32_t* d_C,
+cudaError_t int8_gemm_cuda_device(
+    const int8_t* d_A,
+    const int8_t* d_B,
+    int32_t* d_C,
     int M, int N, int K
 )
 {
-    dim3 blockDim(32, 8);
-    dim3 gridDim((N + TILE_SIZE - 1) / TILE_SIZE, (M + TILE_SIZE - 1) / TILE_SIZE);
+    if (!d_A || !d_B || !d_C || M <= 0 || N <= 0 || K <= 0) {
+        return cudaErrorInvalidValue;
+    }
 
-    int8_gemm<<<gridDim, blockDim>>>(d_A, d_B, d_C, M, N, K);
+    dim3 blockDim(16, 16);
+
+    dim3 gridDim(
+        (N + TILE_SIZE - 1) / TILE_SIZE,
+        (M + TILE_SIZE - 1) / TILE_SIZE
+    );
+
+    int8_gemm<<<gridDim, blockDim>>>(
+        d_A, d_B, d_C, M, N, K
+    );
+
+    return cudaGetLastError();
 }
-
 
 // Implementation of the cpu facing function
-void int8_gemm_cuda(
-    const int8_t* A, const int8_t* B, int32_t* C,
+cudaError_t int8_gemm_cuda(
+    const int8_t* A,
+    const int8_t* B,
+    int32_t* C,
     int M, int N, int K
 )
 {
-    // Implementation for CPU-facing function
-    int8_t *d_A, *d_B;
-    int32_t *d_C;
-    cudaMalloc((void**)&d_A, M * K * sizeof(int8_t));
-    cudaMalloc((void**)&d_B, K * N * sizeof(int8_t));
-    cudaMalloc((void**)&d_C, M * N * sizeof(int32_t));
-
-    cudaMemcpy(d_A, A, M * K * sizeof(int8_t), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_B, B, K * N * sizeof(int8_t), cudaMemcpyHostToDevice); 
-
-
-    int8_gemm_cuda_device(d_A, d_B, d_C, M, N, K);
-
-    cudaError_t err = cudaGetLastError();
-
-    if (err != cudaSuccess) {
-        printf("Kernel launch error: %s\n",
-            cudaGetErrorString(err));
+    if (!A || !B || !C || M <= 0 || N <= 0 || K <= 0) {
+        return cudaErrorInvalidValue;
     }
 
+    int8_t* d_A = nullptr;
+    int8_t* d_B = nullptr;
+    int32_t* d_C = nullptr;
+
+    cudaError_t err = cudaMalloc(
+        (void**)&d_A, (size_t)M * K * sizeof(int8_t)
+    );
+
+    if (err != cudaSuccess) goto cleanup;
+
+    err = cudaMalloc(
+        (void**)&d_B, (size_t)K * N * sizeof(int8_t)
+    );
+
+    if (err != cudaSuccess) goto cleanup;
+
+    err = cudaMalloc(
+        (void**)&d_C, (size_t)M * N * sizeof(int32_t)
+    );
+
+    if (err != cudaSuccess) goto cleanup;
+
+    err = cudaMemcpy(
+        d_A, A, (size_t)M * K * sizeof(int8_t),
+        cudaMemcpyHostToDevice
+    );
+
+    if (err != cudaSuccess) goto cleanup;
+
+    err = cudaMemcpy(
+        d_B, B, (size_t)K * N * sizeof(int8_t),
+        cudaMemcpyHostToDevice
+    );
+
+    if (err != cudaSuccess) goto cleanup;
+
+    err = int8_gemm_cuda_device(d_A, d_B, d_C, M, N, K);
+
+    if (err != cudaSuccess) goto cleanup;
+
+    // Wait for the GPU to finish and detect execution errors.
     err = cudaDeviceSynchronize();
 
-    if (err != cudaSuccess) {
-        printf("Kernel execution error: %s\n",
-            cudaGetErrorString(err));
-    }
-    cudaMemcpy(C, d_C, M * N * sizeof(int32_t), cudaMemcpyDeviceToHost);
-    cudaFree(d_A);
-    cudaFree(d_B);
-    cudaFree(d_C);
-}
+    if (err != cudaSuccess) goto cleanup;
 
+    err = cudaMemcpy(
+        C, d_C, (size_t)M * N * sizeof(int32_t),
+        cudaMemcpyDeviceToHost
+    );
+
+cleanup:
+
+    if (d_A) cudaFree(d_A);
+    if (d_B) cudaFree(d_B);
+    if (d_C) cudaFree(d_C);
+
+    return err;
+}
 
 __global__ void int8_gemm(
     const int8_t* d_A, const int8_t* d_B, int32_t* d_C,
