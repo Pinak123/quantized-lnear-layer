@@ -4,6 +4,29 @@
 #define TILE_SIZE 32
 #include "../include/gemm.cuh"  
 
+
+__device__ __forceinline__
+int32_t pack_int8x4(
+    int8_t x0,
+    int8_t x1,
+    int8_t x2,
+    int8_t x3
+) {
+    uint32_t packed = 0;
+
+    packed |= (uint32_t)(uint8_t)x0;
+    packed |= (uint32_t)(uint8_t)x1 << 8;
+    packed |= (uint32_t)(uint8_t)x2 << 16;
+    packed |= (uint32_t)(uint8_t)x3 << 24;
+
+    return (int32_t)packed;
+}
+
+__device__ __forceinline__
+int32_t load_int8x4(const int8_t* ptr) {
+    return *reinterpret_cast<const int32_t*>(ptr);
+}
+
 //Implementation of gpu facing function
 cudaError_t int8_gemm_cuda_device(
     const int8_t* d_A,
@@ -111,6 +134,8 @@ __global__ void int8_gemm(
 
     __shared__ int8_t As[TILE_SIZE][TILE_SIZE];
     __shared__ int8_t Bs[TILE_SIZE][TILE_SIZE];
+    __shared__ int32_t B_packed[TILE_SIZE][TILE_SIZE / 4];
+
     int32_t sum00 = 0;
     int32_t sum01 = 0;
     int32_t sum10 = 0;
@@ -152,20 +177,36 @@ __global__ void int8_gemm(
             }
         }
 
-        __syncthreads();
+            __syncthreads();
+            int tid = threadIdx.y * blockDim.x + threadIdx.x;
 
-        for (int i = 0; i < TILE_SIZE; ++i) {
+            int n = tid / (TILE_SIZE / 4);
+            int g = tid % (TILE_SIZE / 4);
 
-            int a0 = As[threadIdx.y][i];
-            int a1 = As[threadIdx.y + 16][i];
+            B_packed[n][g] = pack_int8x4(
+                Bs[4 * g][n],
+                Bs[4 * g + 1][n],
+                Bs[4 * g + 2][n],
+                Bs[4 * g + 3][n]
+            );
+            __syncthreads();
 
-            int b0 = Bs[i][threadIdx.x];
-            int b1 = Bs[i][threadIdx.x + 16];
+            for (int i = 0; i < TILE_SIZE; i += 4) {
 
-            sum00 += a0 * b0;
-            sum01 += a0 * b1;
-            sum10 += a1 * b0;
-            sum11 += a1 * b1;
+            // A row 0: four consecutive K values
+            int32_t a0 = load_int8x4(&As[threadIdx.y][i]);
+            // A row 1: four consecutive K values
+            int32_t a1 = load_int8x4(&As[threadIdx.y+16][i]);
+
+            int g = i / 4;
+
+            int32_t b0 = B_packed[threadIdx.x][g];
+            int32_t b1 = B_packed[threadIdx.x + 16][g];
+
+            sum00 = __dp4a(a0, b0, sum00);
+            sum01 = __dp4a(a0, b1, sum01);
+            sum10 = __dp4a(a1, b0, sum10);
+            sum11 = __dp4a(a1, b1, sum11);
         }
         __syncthreads();
     }
