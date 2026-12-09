@@ -1,110 +1,153 @@
-#include<cuda_runtime.h>
 
-#include <stdio.h>
-#include <stdint.h>
-#include <stdlib.h>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <vector>
+
 #include "../include/linear.cuh"
-#include <math.h>
 
+#define CUDA_CHECK(call)                                      \
+    do {                                                      \
+        cudaError_t err = (call);                             \
+        if (err != cudaSuccess) {                             \
+            fprintf(stderr, "CUDA error: %s\n",               \
+                    cudaGetErrorString(err));                 \
+            exit(EXIT_FAILURE);                               \
+        }                                                     \
+    } while (0)
 
-int main(){
-    int M = 512;
-    int K = 512;
-    int N = 512;
-    float* h_input = (float*)malloc(M * K * sizeof(float));
-    float* h_weights = (float*)malloc(K * N * sizeof(float));
-    float* h_bias = (float*)malloc(N * sizeof(float));
-    float* h_output = (float*)malloc(M * N * sizeof(float));
+int main() {
+    const int M = 512;
+    const int K = 512;
+    const int N = 512;
 
-    for(int i = 0; i < M*K; i++) {
-    h_input[i] = (float)(i % 10) * 0.1f;
-    }
+    const int WARMUP = 20;
+    const int ITERATIONS = 100;
+    const int ROUNDS = 5;
 
-    for(int i = 0; i < K*N; i++) {
-        h_weights[i] = (float)(i % 7) * 0.1f;
-    }
+    std::vector<float> h_input(M * K);
+    std::vector<float> h_weights(K * N);
+    std::vector<float> h_bias(N);
 
-    for(int i = 0; i < N; i++) {
-        h_bias[i] = 0.1f;
-    }
+    // Generate reproducible, signed input values.
+    std::mt19937 generator(42);
+    std::uniform_real_distribution<float> distribution(-1.0f, 1.0f);
+
+    for (float& value : h_input)
+        value = distribution(generator);
+
+    for (float& value : h_weights)
+        value = distribution(generator);
+
+    for (float& value : h_bias)
+        value = distribution(generator);
 
     float *d_input, *d_weights, *d_bias, *d_output;
 
-    cudaMalloc(&d_input, M*K*sizeof(float));
-    cudaMalloc(&d_weights, K*N*sizeof(float));
-    cudaMalloc(&d_bias, N*sizeof(float));
-    cudaMalloc(&d_output, M*N*sizeof(float));
-    //copyyting the memory
-    cudaMemcpy(d_input, h_input, M*K*sizeof(float), cudaMemcpyHostToDevice);
+    CUDA_CHECK(cudaMalloc(&d_input, M * K * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_weights, K * N * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_bias, N * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_output, M * N * sizeof(float)));
 
-    cudaMemcpy(d_weights, h_weights, K*N*sizeof(float), cudaMemcpyHostToDevice);
+    CUDA_CHECK(cudaMemcpy(
+        d_input, h_input.data(),
+        M * K * sizeof(float), cudaMemcpyHostToDevice
+    ));
 
-    cudaMemcpy(d_bias, h_bias, N*sizeof(float), cudaMemcpyHostToDevice);
+    CUDA_CHECK(cudaMemcpy(
+        d_weights, h_weights.data(),
+        K * N * sizeof(float), cudaMemcpyHostToDevice
+    ));
+
+    CUDA_CHECK(cudaMemcpy(
+        d_bias, h_bias.data(),
+        N * sizeof(float), cudaMemcpyHostToDevice
+    ));
 
     float max_input = 0.0f;
     float max_weight = 0.0f;
 
-    for(int i = 0; i < M*K; i++) {
-        max_input = fmaxf(max_input, fabsf(h_input[i]));
-    }
+    for (float value : h_input)
+        max_input = std::max(max_input, std::abs(value));
 
-    for(int i = 0; i < K*N; i++) {
-        max_weight = fmaxf(max_weight, fabsf(h_weights[i]));
-    }
+    for (float value : h_weights)
+        max_weight = std::max(max_weight, std::abs(value));
 
-    float input_scale = max_input / 127.0f;
-    float weight_scale = max_weight / 127.0f;
+    const float input_scale = max_input / 127.0f;
+    const float weight_scale = max_weight / 127.0f;
 
-    for(int i = 0; i < 10; i++) {
-    quantized_linear_cuda_device(
-        d_input, d_weights, d_bias, d_output,
-        M, N, K, input_scale, weight_scale
-    );
-    }
-    cudaError_t err = cudaDeviceSynchronize();
-
-    if(err != cudaSuccess) {
-        printf("CUDA Error: %s\n", cudaGetErrorString(err));
-        return 1;
-    }
-
-    cudaEvent_t start, stop;
-
-    cudaEventCreate(&start);
-    cudaEventCreate(&stop);
-
-    cudaEventRecord(start);
-
-    for(int i = 0; i < 100; i++) {
-        quantized_linear_cuda_device(
-            d_input, d_weights, d_bias, d_output,
-            M, N, K, input_scale, weight_scale
+    auto run_linear = [&]() {
+        cudaError_t err = quantized_linear_cuda_device(
+            d_input,
+            d_weights,
+            d_bias,
+            d_output,
+            M, N, K,
+            input_scale,
+            weight_scale
         );
+
+        if (err != cudaSuccess) {
+            fprintf(stderr, "Linear error: %s\n",
+                    cudaGetErrorString(err));
+            exit(EXIT_FAILURE);
+        }
+    };
+
+    // Warmup.
+    for (int i = 0; i < WARMUP; i++)
+        run_linear();
+
+    CUDA_CHECK(cudaDeviceSynchronize());
+
+    // Repeated end-to-end measurements.
+    std::vector<double> latencies;
+
+    for (int round = 0; round < ROUNDS; round++) {
+        auto start = std::chrono::steady_clock::now();
+
+        for (int i = 0; i < ITERATIONS; i++)
+            run_linear();
+
+        auto stop = std::chrono::steady_clock::now();
+
+        double total_ms =
+            std::chrono::duration<double, std::milli>(
+                stop - start
+            ).count();
+
+        double average_ms = total_ms / ITERATIONS;
+        latencies.push_back(average_ms);
+
+        printf("Round %d: %.6f ms per call\n",
+               round + 1, average_ms);
     }
 
-    cudaEventRecord(stop);
-    cudaEventSynchronize(stop);
+    std::sort(latencies.begin(), latencies.end());
 
-    float milliseconds = 0.0f;
+    double sum = 0.0;
+    for (double latency : latencies)
+        sum += latency;
 
-    cudaEventElapsedTime(&milliseconds, start, stop);
+    printf("\n===== Quantized Linear Benchmark =====\n");
+    printf("Shape: M=%d, K=%d, N=%d\n", M, K, N);
+    printf("Warmup iterations: %d\n", WARMUP);
+    printf("Iterations per round: %d\n", ITERATIONS);
+    printf("Rounds: %d\n", ROUNDS);
+    printf("Mean latency: %.6f ms\n", sum / ROUNDS);
+    printf("Median latency: %.6f ms\n",
+           latencies[ROUNDS / 2]);
+    printf("Minimum latency: %.6f ms\n", latencies.front());
 
-    printf("Total time: %f ms\n", milliseconds);
-    printf("Average time: %f ms\n", milliseconds / 100.0f);
+    CUDA_CHECK(cudaFree(d_input));
+    CUDA_CHECK(cudaFree(d_weights));
+    CUDA_CHECK(cudaFree(d_bias));
+    CUDA_CHECK(cudaFree(d_output));
 
-    cudaEventDestroy(start);
-    cudaEventDestroy(stop);
-    
-    // Free allocated memory
-    free(h_input);
-    free(h_weights);
-    free(h_bias);
-    free(h_output);
-
-    cudaFree(d_input);
-    cudaFree(d_weights);
-    cudaFree(d_bias);
-    cudaFree(d_output);
     return 0;
-
 }

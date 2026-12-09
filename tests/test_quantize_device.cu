@@ -2,6 +2,8 @@
 #include <iostream>
 #include <cstdint>
 #include <cmath>
+#include <cstdlib>
+#include <algorithm>
 #include <cuda_runtime.h>
 
 #include "../include/quantization.cuh"
@@ -16,93 +18,99 @@ do {                                                          \
     }                                                         \
 } while (0)
 
-int main() {
+int main()
+{
+    const int N = 512 * 512;
 
-    const int N = 8;
+    float* h_input = new float[N];
+    int8_t* h_output = new int8_t[N];
 
-    float h_input[N] = {
-        0.5f, 1.0f, 1.5f, 2.0f,
-        -0.5f, -1.0f, -1.5f, -2.0f
-    };
+    // Deterministic input generation.
+    srand(42);
 
-    int8_t h_output[N];
+    float max_abs = 0.0f;
 
-    float scale = 2.0f / 127.0f;
+    for (int i = 0; i < N; i++) {
+        float value = ((rand() % 200001) - 100000) / 100000.0f;
+        h_input[i] = value;
+        max_abs = std::max(max_abs, std::abs(value));
+    }
 
-    // GPU pointers
-    float* d_input;
-    int8_t* d_output;
+    // Explicitly use float scale, just like the CUDA kernel.
+    float scale = max_abs / 127.0f;
 
-    // 1. Allocate GPU memory
-    CUDA_CHECK(cudaMalloc(
-        &d_input, N * sizeof(float)
-    ));
+    float* d_input = nullptr;
+    int8_t* d_output = nullptr;
 
-    CUDA_CHECK(cudaMalloc(
-        &d_output, N * sizeof(int8_t)
-    ));
+    CUDA_CHECK(cudaMalloc(&d_input, N * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_output, N * sizeof(int8_t)));
 
-    // 2. Copy input to GPU
     CUDA_CHECK(cudaMemcpy(
-        d_input,
-        h_input,
-        N * sizeof(float),
+        d_input, h_input, N * sizeof(float),
         cudaMemcpyHostToDevice
     ));
 
-    // 3. Call device-facing function
-    quantize_cuda_device(
-        d_input,
-        d_output,
-        scale,
-        N
-    );
+    // Run CUDA quantization.
+    CUDA_CHECK(quantize_cuda_device(
+        d_input, d_output, scale, N
+    ));
 
-    // 4. Check kernel execution
-    CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaDeviceSynchronize());
 
-    // 5. Copy output back to CPU
     CUDA_CHECK(cudaMemcpy(
-        h_output,
-        d_output,
-        N * sizeof(int8_t),
+        h_output, d_output, N * sizeof(int8_t),
         cudaMemcpyDeviceToHost
     ));
 
-    // 6. Verify output
-    int8_t expected[N] = {
-        32, 64, 95, 127,
-        -32, -64, -95, -127
-    };
-
-    bool passed = true;
-
-    std::cout << "Input | GPU INT8 | Expected\n";
-    std::cout << "----------------------------\n";
+    // CPU reference.
+    int mismatches = 0;
+    int max_error = 0;
 
     for (int i = 0; i < N; i++) {
 
-        std::cout
-            << h_input[i] << " | "
-            << static_cast<int>(h_output[i]) << " | "
-            << static_cast<int>(expected[i])
-            << '\n';
+        float scaled = h_input[i] / scale;
 
-        if (h_output[i] != expected[i]) {
-            passed = false;
+        // nearbyintf uses the current rounding mode,
+        // normally round-to-nearest, ties-to-even.
+        int expected = (int)nearbyintf(scaled);
+
+        expected = std::max(-128, std::min(127, expected));
+
+        int actual = static_cast<int>(h_output[i]);
+        int error = std::abs(actual - expected);
+
+        max_error = std::max(max_error, error);
+
+        if (actual != expected) {
+            mismatches++;
+
+            if (mismatches <= 10) {
+                std::cout
+                    << "Mismatch at " << i
+                    << " | Input: " << h_input[i]
+                    << " | Scaled: " << scaled
+                    << " | GPU: " << actual
+                    << " | CPU: " << expected
+                    << '\n';
+            }
         }
     }
 
-    std::cout << '\n';
+    std::cout << "\nQuantization test\n";
+    std::cout << "Elements: " << N << '\n';
+    std::cout << "Scale: " << scale << '\n';
+    std::cout << "Mismatches: " << mismatches << '\n';
+    std::cout << "Maximum integer error: " << max_error << '\n';
 
-    std::cout << (passed
-        ? "DEVICE QUANTIZATION TEST PASSED!\n"
-        : "DEVICE QUANTIZATION TEST FAILED!\n");
+    std::cout << (mismatches == 0
+        ? "RESULT: PASSED\n"
+        : "RESULT: FAILED\n");
 
-    // 7. Free GPU memory
-    cudaFree(d_input);
-    cudaFree(d_output);
+    CUDA_CHECK(cudaFree(d_input));
+    CUDA_CHECK(cudaFree(d_output));
 
-    return passed ? 0 : 1;
+    delete[] h_input;
+    delete[] h_output;
+
+    return mismatches == 0 ? 0 : 1;
 }
